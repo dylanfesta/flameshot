@@ -51,7 +51,9 @@
 
 > [!NOTE]
 > ### Fork Note: Sway / wlroots Wayland & HiDPI Fixes
-> This fork tracks upstream `flameshot` (`v15+`) with targeted patches for **Sway / wlroots Wayland** (tested on Fedora 45, Sway 1.12, 2x HiDPI):
+> **Check this first before building:** If standard Flameshot (RPM or Flatpak) does not work at all on your Fedora/Sway system, check your `~/.config/sway/config` first—making sure it includes `include /etc/sway/config.d/*` (which starts `sway-session.target` / `graphical-session.target` so `xdg-desktop-portal` and `xdg-desktop-portal-wlr` can activate) plus the `for_window` rules below is often enough to get official Flameshot working without a custom build!
+>
+> Otherwise, this fork tracks upstream `flameshot` (`v15+`) with direct wlroots/Wayland patches (tested on Fedora 45, Sway 1.12, 2x HiDPI):
 > - **Direct `grim` Wayland capture & Sway focused-monitor detection:** Restores in-memory `grim` screen capture on wlroots compositors (and as an automatic fallback when `xdg-desktop-portal` is unavailable), plus `swaymsg` focused-output lookup for `captureActiveMonitor`.
 > - **Persistent Wayland clipboard via `wl-copy`:** Pipes copied images and file paths to `wl-copy` detached in its own session (`setsid`), so clipboard contents survive after Flameshot and any parent terminal close without requiring `KF6GuiAddons`.
 > - **Wayland & HiDPI editing tool fixes:** Fixes `2x` HiDPI pixel scaling in the selection Magnifier and Side-Panel Eyedropper (`ColorGrabWidget`), keeps the eyedropper as an in-window overlay so it tracks the cursor on Wayland, and creates the `QWindow` handle before binding `setScreen()` for multi-monitor fullscreen capture.

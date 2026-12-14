@@ -157,7 +157,7 @@ void SidePanelWidget::onToolSizeChanged(int t)
 void SidePanelWidget::startColorGrab()
 {
     m_revertColor = m_color;
-    m_colorGrabber = new ColorGrabWidget(m_pixmap);
+    m_colorGrabber = new ColorGrabWidget(m_pixmap, window());
     connect(m_colorGrabber,
             &ColorGrabWidget::colorUpdated,
             this,

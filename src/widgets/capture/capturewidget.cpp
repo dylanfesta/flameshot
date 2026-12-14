@@ -197,8 +197,11 @@ CaptureWidget::CaptureWidget(const CaptureRequest& req,
         move(screenGeom.topLeft());
         resize(screenGeom.size());
 
-        if (selectedScreen != nullptr && windowHandle()) {
-            windowHandle()->setScreen(selectedScreen);
+        if (selectedScreen != nullptr) {
+            create();
+            if (windowHandle()) {
+                windowHandle()->setScreen(selectedScreen);
+            }
         }
         m_selectedScreen = selectedScreen;
 #endif
@@ -953,7 +956,9 @@ void CaptureWidget::mouseDoubleClickEvent(QMouseEvent* event)
 
 void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
 {
+    m_context.mousePos = e->pos();
     if (m_magnifier) {
+        m_magnifier->setCursorPos(m_context.mousePos);
         if (!m_activeButton) {
             m_magnifier->show();
             m_magnifier->update();
@@ -961,8 +966,6 @@ void CaptureWidget::mouseMoveEvent(QMouseEvent* e)
             m_magnifier->hide();
         }
     }
-
-    m_context.mousePos = e->pos();
     if (e->buttons() != Qt::LeftButton) {
         updateTool(activeButtonTool());
         updateCursor();
@@ -1185,8 +1188,10 @@ void CaptureWidget::moveEvent(QMoveEvent* e)
     QWidget::moveEvent(e);
     m_context.widgetOffset = mapToGlobal(QPoint(0, 0));
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
-    // If a compositor moved the window to the wrong screen, move it back
-    if (m_context.fullscreen && m_selectedScreen &&
+    // If an X11 window manager moved the window to the wrong screen, move it
+    // back. Wayland surfaces cannot reposition themselves via QWidget::move().
+    if (!DesktopInfo().waylandDetected() && m_context.fullscreen &&
+        m_selectedScreen &&
         geometry().topLeft() != m_selectedScreen->geometry().topLeft()) {
         move(m_selectedScreen->geometry().topLeft());
     }

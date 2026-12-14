@@ -4,6 +4,7 @@
 #include "magnifierwidget.h"
 
 #include <QApplication>
+#include <QCursor>
 #include <QEvent>
 #include <QMouseEvent>
 #include <QPainter>
@@ -16,22 +17,41 @@ MagnifierWidget::MagnifierWidget(const QPixmap& p,
                                  bool isSquare,
                                  QWidget* parent)
   : QWidget(parent)
+  , m_devicePixelRatio(p.devicePixelRatio())
+  , m_square(isSquare)
   , m_color(c)
   , m_borderColor(c)
   , m_screenshot(p)
-  , m_square(isSquare)
 {
     setFixedSize(parent->width(), parent->height());
     setAttribute(Qt::WA_TransparentForMouseEvents);
     m_color.setAlpha(130);
+    // Normalize screenshot DPR to 1.0 so drawPixmap and PixmapFragment index
+    // physical device pixels directly on HiDPI screens.
+    m_screenshot.setDevicePixelRatio(1.0);
     // add padding for circular magnifier
-    QImage padded(p.width() + 2 * m_magPixels,
-                  p.height() + 2 * m_magPixels,
+    QImage padded(m_screenshot.width() + 2 * m_magPixels,
+                  m_screenshot.height() + 2 * m_magPixels,
                   QImage::Format_ARGB32);
     padded.fill(Qt::black);
     QPainter painter(&padded);
-    painter.drawPixmap(m_magPixels, m_magPixels, p);
+    painter.drawPixmap(m_magPixels, m_magPixels, m_screenshot);
     m_paddedScreenshot.convertFromImage(padded);
+    m_paddedScreenshot.setDevicePixelRatio(1.0);
+}
+
+void MagnifierWidget::setCursorPos(const QPoint& pos)
+{
+    m_cursorPos = pos;
+    m_hasCursorPos = true;
+}
+
+QPoint MagnifierWidget::currentLocalCursorPos() const
+{
+    if (m_hasCursorPos) {
+        return m_cursorPos;
+    }
+    return QWidget::mapFromGlobal(QCursor::pos());
 }
 void MagnifierWidget::paintEvent(QPaintEvent*)
 {
@@ -48,13 +68,12 @@ void MagnifierWidget::paintEvent(QPaintEvent*)
 
 void MagnifierWidget::drawMagnifierCircle(QPainter& painter)
 {
-    auto relativeCursor = QCursor::pos();
-    auto translated = QWidget::mapFromGlobal(relativeCursor);
-    auto x = translated.x() + m_magPixels;
-    auto y = translated.y() + m_magPixels;
+    const QPoint translated = currentLocalCursorPos();
+    const int x = translated.x();
+    const int y = translated.y();
 
-    int magX = static_cast<int>(x * m_devicePixelRatio - m_magPixels);
-    int magY = static_cast<int>(y * m_devicePixelRatio - m_magPixels);
+    const int magX = qRound(x * m_devicePixelRatio);
+    const int magY = qRound(y * m_devicePixelRatio);
     QRectF magniRect(magX, magY, m_pixels, m_pixels);
 
     qreal drawPosX = x + m_magOffset + m_pixels * magZoom / 2;
@@ -106,12 +125,11 @@ void MagnifierWidget::drawMagnifierCircle(QPainter& painter)
 // https://invent.kde.org/graphics/spectacle/-/blob/master/src/QuickEditor/QuickEditor.cpp#L841
 void MagnifierWidget::drawMagnifier(QPainter& painter)
 {
-    auto relativeCursor = QCursor::pos();
-    auto translated = QWidget::mapFromGlobal(relativeCursor);
-    auto x = translated.x();
-    auto y = translated.y();
+    const QPoint translated = currentLocalCursorPos();
+    const int x = translated.x();
+    const int y = translated.y();
 
-    int magX = static_cast<int>(x * m_devicePixelRatio - m_magPixels);
+    int magX = qRound(x * m_devicePixelRatio) - m_magPixels;
     int offsetX = 0;
     if (magX < 0) {
         offsetX = magX;
@@ -123,7 +141,7 @@ void MagnifierWidget::drawMagnifier(QPainter& painter)
             magX = maxX;
         }
     }
-    int magY = static_cast<int>(y * m_devicePixelRatio - m_magPixels);
+    int magY = qRound(y * m_devicePixelRatio) - m_magPixels;
     int offsetY = 0;
     if (magY < 0) {
         offsetY = magY;

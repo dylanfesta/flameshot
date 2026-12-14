@@ -6,10 +6,12 @@
 #include <QApplication>
 #include <QDebug>
 #include <QKeyEvent>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QScreen>
 #include <QShortcut>
 #include <QTimer>
+#include <QWindow>
 #include <stdexcept>
 
 // Width (= height) and zoom level of the widget before the user clicks
@@ -37,10 +39,15 @@ ColorGrabWidget::ColorGrabWidget(QPixmap* p, QWidget* parent)
     // eventFilter on other objects that do
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setAttribute(Qt::WA_QuitOnClose, false);
-    // On Windows: don't activate the widget so CaptureWidget remains active
-    setAttribute(Qt::WA_ShowWithoutActivating);
-    setWindowFlags(Qt::BypassWindowManagerHint | Qt::WindowStaysOnTopHint |
-                   Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+    if (parent == nullptr) {
+        // Fallback top-level mode when no parent CaptureWidget is supplied
+        setAttribute(Qt::WA_ShowWithoutActivating);
+        setWindowFlags(Qt::BypassWindowManagerHint | Qt::WindowStaysOnTopHint |
+                       Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+    } else {
+        setFocusPolicy(Qt::NoFocus);
+        hide();
+    }
     setMouseTracking(true);
 }
 
@@ -64,8 +71,30 @@ QColor ColorGrabWidget::color()
     return m_color;
 }
 
-bool ColorGrabWidget::eventFilter(QObject*, QEvent* event)
+bool ColorGrabWidget::eventFilter(QObject* obj, QEvent* event)
 {
+    if (event->type() == QEvent::MouseMove ||
+        event->type() == QEvent::MouseButtonPress ||
+        event->type() == QEvent::MouseButtonRelease) {
+        auto* me = static_cast<QMouseEvent*>(event);
+        if (QWidget* pw = parentWidget()) {
+            if (auto* w = qobject_cast<QWidget*>(obj)) {
+                if (w->window() == pw) {
+                    m_cursorPos = w->mapTo(pw, me->position().toPoint());
+                    m_hasCursorPos = true;
+                }
+            } else if (auto* win = qobject_cast<QWindow*>(obj)) {
+                if (win == pw->windowHandle()) {
+                    m_cursorPos = me->position().toPoint();
+                    m_hasCursorPos = true;
+                }
+            }
+        } else {
+            m_cursorPos = me->globalPosition().toPoint();
+            m_hasCursorPos = true;
+        }
+    }
+
     // Consume shortcut events and handle key presses from whole app
     if (event->type() == QEvent::KeyPress ||
         event->type() == QEvent::Shortcut) {
@@ -147,35 +176,52 @@ void ColorGrabWidget::paintEvent(QPaintEvent*)
 
 void ColorGrabWidget::showEvent(QShowEvent*)
 {
+    if (parentWidget()) {
+        raise();
+    }
     updateWidget();
 }
 
 QPoint ColorGrabWidget::cursorPos() const
 {
-    return QCursor::pos(QGuiAppCurrentScreen().currentScreen());
+    if (m_hasCursorPos) {
+        return m_cursorPos;
+    }
+    const QPoint globalPos =
+      QCursor::pos(QGuiAppCurrentScreen().currentScreen());
+    if (QWidget* pw = parentWidget()) {
+        return pw->mapFromGlobal(globalPos);
+    }
+    return globalPos;
 }
 
-/// @note The point is in screen coordinates.
+/// @note Point is in parent-widget logical coordinates (or global if no parent).
 QColor ColorGrabWidget::getColorAtPoint(const QPoint& p) const
 {
-    if (m_extraZoomActive && geometry().contains(p)) {
-        QPoint point = mapFromGlobal(p);
-        // we divide coordinate-wise to avoid rounding to nearest
-        return m_previewImage.pixel(
-          QPoint(point.x() / ZOOM2, point.y() / ZOOM2));
+    if (m_extraZoomActive && geometry().contains(p) &&
+        !m_previewImage.isNull()) {
+        const QPoint point =
+          parentWidget() ? (p - geometry().topLeft()) : mapFromGlobal(p);
+        const int px = qBound(0, point.x() / ZOOM2, m_previewImage.width() - 1);
+        const int py =
+          qBound(0, point.y() / ZOOM2, m_previewImage.height() - 1);
+        return m_previewImage.pixelColor(px, py);
     }
-    QPoint point = p;
-#if defined(Q_OS_MACOS)
-    QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen();
-    if (currentScreen) {
-        point = QPoint((p.x() - currentScreen->geometry().x()) *
-                         currentScreen->devicePixelRatio(),
-                       (p.y() - currentScreen->geometry().y()) *
-                         currentScreen->devicePixelRatio());
+
+    QPoint localLogical = p;
+    if (!parentWidget()) {
+        if (QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen()) {
+            localLogical -= currentScreen->geometry().topLeft();
+        }
     }
-#endif
-    QPixmap pixel = m_pixmap->copy(QRect(point, point));
-    return pixel.toImage().pixel(0, 0);
+
+    const qreal dpr = m_pixmap->devicePixelRatio();
+    const QPoint physicalPoint(
+      qBound(0, qRound(localLogical.x() * dpr), m_pixmap->width() - 1),
+      qBound(0, qRound(localLogical.y() * dpr), m_pixmap->height() - 1));
+
+    QPixmap pixel = m_pixmap->copy(QRect(physicalPoint, QSize(1, 1)));
+    return pixel.toImage().pixelColor(0, 0);
 }
 
 void ColorGrabWidget::setExtraZoomActive(bool active)
@@ -201,30 +247,32 @@ void ColorGrabWidget::setMagnifierActive(bool active)
 void ColorGrabWidget::updateWidget()
 {
     int width = m_extraZoomActive ? WIDTH2 : WIDTH1;
-    float zoom = m_extraZoomActive ? ZOOM2 : ZOOM1;
-    // Set window size and move its center to the mouse cursor
+    int zoom = m_extraZoomActive ? ZOOM2 : ZOOM1;
+    // Set widget size and move its center to the mouse cursor
     QRect rect(0, 0, width, width);
 
-    auto realCursorPos = cursorPos();
-    auto adjustedCursorPos = realCursorPos;
-
-#if defined(Q_OS_MACOS)
-    QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen();
-    if (currentScreen) {
-        adjustedCursorPos =
-          QPoint((realCursorPos.x() - currentScreen->geometry().x()) *
-                   currentScreen->devicePixelRatio(),
-                 (realCursorPos.y() - currentScreen->geometry().y()) *
-                   currentScreen->devicePixelRatio());
+    const QPoint currentPos = cursorPos();
+    QPoint localLogical = currentPos;
+    if (!parentWidget()) {
+        if (QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen()) {
+            localLogical -= currentScreen->geometry().topLeft();
+        }
     }
-#endif
 
-    rect.moveCenter(cursorPos());
+    const qreal dpr = m_pixmap->devicePixelRatio();
+    const QPoint physicalPos(qRound(localLogical.x() * dpr),
+                             qRound(localLogical.y() * dpr));
+
+    rect.moveCenter(currentPos);
     setGeometry(rect);
+    if (parentWidget()) {
+        raise();
+    }
     // Store a pixmap containing the zoomed-in section around the cursor
     QRect sourceRect(0, 0, width / zoom, width / zoom);
-    sourceRect.moveCenter(adjustedCursorPos);
+    sourceRect.moveCenter(physicalPos);
     m_previewImage = m_pixmap->copy(sourceRect).toImage();
+    m_previewImage.setDevicePixelRatio(1.0);
     // Repaint
     update();
 }

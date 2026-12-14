@@ -35,6 +35,8 @@ private:
     QPixmap* m_pixmap;
     QImage m_previewImage;
     QColor m_color;
+    QPoint m_cursorPos;
+    bool m_hasCursorPos{ false };
 
     bool m_mousePressReceived;
     bool m_extraZoomActive;

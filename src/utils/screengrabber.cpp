@@ -11,13 +11,18 @@
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QImageReader>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
 #include <QProcess>
+#include <QProcessEnvironment>
 #include <QScreen>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QWidget>
 #include <algorithm>
@@ -189,6 +194,110 @@ ScreenGrabber::PortalStatus ScreenGrabber::freeDesktopPortal(
 #endif
 }
 
+bool ScreenGrabber::grimScreenshot(QPixmap& res, QString& errorDetail)
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    const QString grimBinary =
+      QStandardPaths::findExecutable(QStringLiteral("grim"));
+    if (grimBinary.isEmpty()) {
+        errorDetail = tr("Could not locate the `grim` executable");
+        return false;
+    }
+
+    QProcess process;
+    process.start(
+      grimBinary,
+      { QStringLiteral("-t"), QStringLiteral("ppm"), QStringLiteral("-") });
+    if (!process.waitForStarted(3000)) {
+        errorDetail =
+          tr("Failed to start `grim`: %1").arg(process.errorString());
+        return false;
+    }
+    if (!process.waitForFinished(10000)) {
+        process.kill();
+        process.waitForFinished(1000);
+        errorDetail = tr("`grim` timed out while capturing the screen");
+        return false;
+    }
+
+    if (process.exitStatus() != QProcess::NormalExit ||
+        process.exitCode() != 0) {
+        const QString stderrText =
+          QString::fromUtf8(process.readAllStandardError()).trimmed();
+        errorDetail =
+          tr("`grim` failed (exit code %1): %2")
+            .arg(process.exitCode())
+            .arg(stderrText.isEmpty() ? process.errorString() : stderrText);
+        return false;
+    }
+
+    const QByteArray imageData = process.readAllStandardOutput();
+    if (imageData.isEmpty() || !res.loadFromData(imageData, "PPM") ||
+        res.isNull()) {
+        errorDetail = tr("Failed to decode screenshot data from `grim`");
+        return false;
+    }
+
+    return true;
+#else
+    Q_UNUSED(res)
+    Q_UNUSED(errorDetail)
+    return false;
+#endif
+}
+
+QScreen* ScreenGrabber::swayFocusedScreen() const
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    const QString swaySock = QProcessEnvironment::systemEnvironment().value(
+      QStringLiteral("SWAYSOCK"));
+    if (swaySock.isEmpty()) {
+        return nullptr;
+    }
+    const QString swaymsgBin =
+      QStandardPaths::findExecutable(QStringLiteral("swaymsg"));
+    if (swaymsgBin.isEmpty()) {
+        return nullptr;
+    }
+
+    QProcess proc;
+    proc.start(swaymsgBin,
+               { QStringLiteral("-t"),
+                 QStringLiteral("get_outputs"),
+                 QStringLiteral("-r") });
+    if (!proc.waitForFinished(1500) ||
+        proc.exitStatus() != QProcess::NormalExit || proc.exitCode() != 0) {
+        return nullptr;
+    }
+
+    const QJsonDocument doc =
+      QJsonDocument::fromJson(proc.readAllStandardOutput());
+    if (!doc.isArray()) {
+        return nullptr;
+    }
+
+    QString focusedName;
+    const QJsonArray outputs = doc.array();
+    for (const QJsonValue& val : outputs) {
+        const QJsonObject obj = val.toObject();
+        if (obj.value(QStringLiteral("focused")).toBool()) {
+            focusedName = obj.value(QStringLiteral("name")).toString();
+            break;
+        }
+    }
+    if (focusedName.isEmpty()) {
+        return nullptr;
+    }
+
+    for (QScreen* screen : QGuiApplication::screens()) {
+        if (screen && screen->name() == focusedName) {
+            return screen;
+        }
+    }
+#endif
+    return nullptr;
+}
+
 QPixmap ScreenGrabber::unixScreenshot(bool& ok)
 {
 #if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
@@ -203,9 +312,34 @@ QPixmap ScreenGrabber::unixScreenshot(bool& ok)
         return screenshot;
     }
 
+    // On wlroots compositors (Sway, River, Hyprland), prefer direct grim
+    // capture when available so capture works immediately without D-Bus portal
+    // latency or systemd graphical-session.target failures.
+    DesktopInfo info = m_info;
+    const DesktopInfo::WM wm = info.windowManager();
+    const bool preferGrim =
+      info.waylandDetected() &&
+      (wm == DesktopInfo::WLROOTS || wm == DesktopInfo::HYPRLAND ||
+       !QProcessEnvironment::systemEnvironment()
+          .value(QStringLiteral("SWAYSOCK"))
+          .isEmpty());
+
+    QString grimError;
+    if (preferGrim && grimScreenshot(screenshot, grimError)) {
+        ok = true;
+        return screenshot;
+    }
+
     QString portalError;
     const PortalStatus status = freeDesktopPortal(screenshot, portalError);
     ok = status == PortalStatus::Success;
+
+    if (!ok && m_info.waylandDetected() && !preferGrim) {
+        if (grimScreenshot(screenshot, grimError)) {
+            ok = true;
+            return screenshot;
+        }
+    }
 
     if (status == PortalStatus::Unavailable && !m_info.waylandDetected()) {
         // The portal cannot take screenshots here, which is common on X11
@@ -220,6 +354,9 @@ QPixmap ScreenGrabber::unixScreenshot(bool& ok)
     if (!ok) {
         if (!portalError.isEmpty()) {
             AbstractLogger::error() << portalError;
+        }
+        if (!grimError.isEmpty()) {
+            AbstractLogger::error() << grimError;
         }
         AbstractLogger::error() << tr("Unable to capture screen");
     }
@@ -247,9 +384,16 @@ QPixmap ScreenGrabber::selectMonitorAndCrop(const QPixmap& fullScreenshot,
         return cropToMonitor(fullScreenshot, 0);
     }
 
-    // Capture Active Monitor: auto-select monitor under cursor
+    // Capture Active Monitor: auto-select monitor under cursor / Sway focus
     if (ConfigHandler().captureActiveMonitor()) {
         if (m_info.waylandDetected()) {
+            if (QScreen* swayScreen = swayFocusedScreen()) {
+                int monitorIndex = screens.indexOf(swayScreen);
+                if (monitorIndex >= 0) {
+                    m_selectedMonitor = monitorIndex;
+                    return cropToMonitor(fullScreenshot, monitorIndex);
+                }
+            }
             AbstractLogger::error()
               << tr("Capture Active Monitor is not supported on Wayland due to "
                     "Wayland security model.");
@@ -503,7 +647,10 @@ QWidget* ScreenGrabber::createMonitorPreviews(const QPixmap& fullScreenshot)
     }
 
     int initialPreviewIndex = 0;
-    QScreen* currentScreen = QGuiAppCurrentScreen().currentScreen();
+    QScreen* currentScreen = swayFocusedScreen();
+    if (!currentScreen) {
+        currentScreen = QGuiAppCurrentScreen().currentScreen();
+    }
     int currentMonitorIndex = screens.indexOf(currentScreen);
     int currentPreviewIndex = previewIndexForMonitor(currentMonitorIndex);
     if (currentPreviewIndex >= 0) {

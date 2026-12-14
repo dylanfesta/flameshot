@@ -31,6 +31,8 @@ public:
     QRect screenGeometry(QScreen* screen);
     QPixmap grabScreen(QScreen* screenNumber, bool& ok);
     PortalStatus freeDesktopPortal(QPixmap& res, QString& errorDetail);
+    bool grimScreenshot(QPixmap& res, QString& errorDetail);
+    QScreen* swayFocusedScreen() const;
     QRect desktopGeometry();
     QRect logicalDesktopGeometry();
     int getSelectedMonitor() const { return m_selectedMonitor; }
@@ -41,7 +43,6 @@ protected:
     bool eventFilter(QObject* obj, QEvent* event) override;
 
 private:
-    void adjustDevicePixelRatio(QPixmap& pixmap);
     QWidget* createMonitorPreviews(const QPixmap& fullScreenshot);
     void cancelMonitorSelection();
     void moveHighlightedMonitorPreview(int offset);

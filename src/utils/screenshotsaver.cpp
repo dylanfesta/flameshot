@@ -32,6 +32,10 @@
 #include <QTimer>
 #include <qimagewriter.h>
 #include <qmimedatabase.h>
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+#include <unistd.h>
+#endif
+
 #if defined(Q_OS_MACOS)
 #include "widgets/capture/capturewidget.h"
 #include <QUtiMimeConverter>
@@ -198,6 +202,70 @@ QString ShowSaveFileDialog(const QString& title, const QString& directory)
     }
 }
 
+bool hasWaylandExternalClipboard()
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    return !QStandardPaths::findExecutable(QStringLiteral("wl-copy")).isEmpty();
+#else
+    return false;
+#endif
+}
+
+bool copyViaWlCopy(const QByteArray& data, const QString& mimeType)
+{
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    const QString wlCopyBin =
+      QStandardPaths::findExecutable(QStringLiteral("wl-copy"));
+    if (wlCopyBin.isEmpty()) {
+        return false;
+    }
+
+    QProcess process;
+    // Detach wl-copy into its own POSIX session/process group and redirect
+    // stdout/stderr to /dev/null so closing a parent terminal or process group
+    // never kills wl-copy's forked background selection server.
+    process.setChildProcessModifier([]() { ::setsid(); });
+    process.setStandardOutputFile(QProcess::nullDevice());
+    process.setStandardErrorFile(QProcess::nullDevice());
+
+    QStringList args;
+    if (!mimeType.isEmpty()) {
+        args << QStringLiteral("--type") << mimeType;
+    }
+
+    process.start(wlCopyBin, args, QIODevice::WriteOnly);
+    if (!process.waitForStarted(2000)) {
+        return false;
+    }
+
+    qint64 totalWritten = 0;
+    while (totalWritten < data.size()) {
+        const qint64 written = process.write(
+          data.constData() + totalWritten, data.size() - totalWritten);
+        if (written < 0) {
+            process.kill();
+            process.waitForFinished(500);
+            return false;
+        }
+        totalWritten += written;
+    }
+    process.closeWriteChannel();
+
+    if (!process.waitForFinished(3000)) {
+        process.kill();
+        process.waitForFinished(500);
+        return false;
+    }
+
+    return process.exitStatus() == QProcess::NormalExit &&
+           process.exitCode() == 0;
+#else
+    Q_UNUSED(data)
+    Q_UNUSED(mimeType)
+    return false;
+#endif
+}
+
 void saveToClipboardMime(const QPixmap& capture, const QString& imageType)
 {
     QByteArray array;
@@ -207,6 +275,13 @@ void saveToClipboardMime(const QPixmap& capture, const QString& imageType)
         imageWriter.setQuality(ConfigHandler().jpegQuality());
     }
     imageWriter.write(capture.toImage());
+
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS) && !defined(USE_WAYLAND_CLIPBOARD)
+    if (DesktopInfo().waylandDetected() && !array.isEmpty() &&
+        copyViaWlCopy(array, QStringLiteral("image/") + imageType)) {
+        return;
+    }
+#endif
 
     QPixmap formattedPixmap;
     bool isLoaded =

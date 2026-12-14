@@ -3,6 +3,7 @@
 #include "tools/pin/pinwidget.h"
 #include "utils/abstractlogger.h"
 #include "utils/confighandler.h"
+#include "utils/desktopinfo.h"
 #include "utils/globalvalues.h"
 #include "utils/screenshotsaver.h"
 #include "widgets/capture/capturewidget.h"
@@ -163,6 +164,13 @@ void FlameshotDaemon::copyToClipboard(const QPixmap& capture)
         return;
     }
 
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    if (DesktopInfo().waylandDetected() && hasWaylandExternalClipboard()) {
+        saveToClipboard(capture);
+        return;
+    }
+#endif
+
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
 
@@ -188,6 +196,17 @@ void FlameshotDaemon::copyToClipboard(const QString& text,
         instance()->attachTextToClipboard(text, notification);
         return;
     }
+
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    if (DesktopInfo().waylandDetected() && hasWaylandExternalClipboard()) {
+        if (!notification.isEmpty()) {
+            AbstractLogger::info() << notification;
+        }
+        copyViaWlCopy(text.toUtf8(),
+                      QStringLiteral("text/plain;charset=utf-8"));
+        return;
+    }
+#endif
 
 #if defined(USE_KDSINGLEAPPLICATION) &&                                        \
   (defined(Q_OS_MACOS) || defined(Q_OS_WIN))
@@ -373,6 +392,14 @@ void FlameshotDaemon::attachTextToClipboard(const QString& text,
     if (!notification.isEmpty()) {
         AbstractLogger::info() << notification;
     }
+
+#if defined(Q_OS_UNIX) && !defined(Q_OS_MACOS)
+    if (DesktopInfo().waylandDetected() &&
+        copyViaWlCopy(text.toUtf8(),
+                      QStringLiteral("text/plain;charset=utf-8"))) {
+        return;
+    }
+#endif
 
     m_hostingClipboard = true;
     QClipboard* clipboard = QApplication::clipboard();

@@ -49,6 +49,27 @@
 
 
 
+> [!NOTE]
+> ### Fork Note: Sway / wlroots Wayland & HiDPI Fixes
+> This fork tracks upstream `flameshot` (`v15+`) with targeted patches for **Sway / wlroots Wayland** (tested on Fedora 45, Sway 1.12, 2x HiDPI):
+> - **Direct `grim` Wayland capture & Sway focused-monitor detection:** Restores in-memory `grim` screen capture on wlroots compositors (and as an automatic fallback when `xdg-desktop-portal` is unavailable), plus `swaymsg` focused-output lookup for `captureActiveMonitor`.
+> - **Persistent Wayland clipboard via `wl-copy`:** Pipes copied images and file paths to `wl-copy` detached in its own session (`setsid`), so clipboard contents survive after Flameshot and any parent terminal close without requiring `KF6GuiAddons`.
+> - **Wayland & HiDPI editing tool fixes:** Fixes `2x` HiDPI pixel scaling in the selection Magnifier and Side-Panel Eyedropper (`ColorGrabWidget`), keeps the eyedropper as an in-window overlay so it tracks the cursor on Wayland, and creates the `QWindow` handle before binding `setScreen()` for multi-monitor fullscreen capture.
+>
+> **Quick build & user-local install (Fedora):**
+> ```bash
+> sudo dnf install cmake ninja-build gcc-c++ grim wl-clipboard qt6-qtbase-devel qt6-qtsvg-devel qt6-qttools-devel
+> cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
+> ninja -C build && cmake --install build
+> ```
+> **Recommended `~/.config/sway/config` rules:**
+> ```swayconfig
+> include /etc/sway/config.d/*
+> for_window [app_id="^(flameshot|org\.flameshot\.Flameshot)$"] floating enable, border pixel 0
+> for_window [app_id="^(flameshot|org\.flameshot\.Flameshot)$" title="^flameshot-pin$"] floating enable, sticky enable, border pixel 0
+> bindsym Print exec ~/.local/bin/flameshot gui
+> ```
+
 ## Preview
 
 ![image](https://raw.githubusercontent.com/flameshot-org/flameshot/master/data/img/preview/animatedUsage.gif)
